@@ -26,3 +26,5 @@ dist/
 
 # evalkit 生成的评测看板
 site/
+test-results/
+playwright-report/

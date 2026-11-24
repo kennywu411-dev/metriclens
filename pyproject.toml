@@ -1,6 +1,6 @@
 [project]
 name = "metriclens"
-version = "1.6.0"
+version = "0.0.1"
 description = "MetricLens：经营问数与指标异动归因（能问是多少，也能问为什么变了）"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -17,6 +17,10 @@ dependencies = [
     "sse-starlette>=3.5.0",
     "uvicorn[standard]>=0.54.0",
 ]
+
+[project.optional-dependencies]
+# Langfuse 追踪（可选）：设置 LANGFUSE_* 环境变量后自动打开，见 docs/tracing.md
+tracing = ["langfuse>=3.0"]
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
@@ -39,7 +43,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.uv.sources]
 # 评测平台 evalkit：运行、续跑、统计、门禁、看板由它提供
-evalkit = { git = "https://github.com/kennywu411-dev/evalkit", rev = "3a8cd4034ec7ee81fa488606526f74aed461c4d8" }
+evalkit = { git = "https://github.com/kennywu411-dev/evalkit", rev = "816ce037cc853db55e0961aaf7e7616242469fb3" }
 
 [dependency-groups]
 dev = [

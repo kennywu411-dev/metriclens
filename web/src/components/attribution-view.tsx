@@ -1,6 +1,6 @@
 "use client";
 
-import { CaretRight, CheckCircle, WarningCircle } from "@phosphor-icons/react";
+import { ChevronRight, CircleAlert, CircleCheck } from "lucide-react";
 import { BarChart } from "echarts/charts";
 import { GridComponent, TooltipComponent } from "echarts/components";
 import * as echarts from "echarts/core";
@@ -8,6 +8,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { SqlBlock } from "@/components/sql-block";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import type { AttrBreakdown, AttrCause, AttrEvidence, Attribution, NumberCheck } from "@/lib/api";
 import { CHART_THEME, useIsDark } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -42,7 +43,7 @@ export function NumberCheckBadge({ check, source }: { check: NumberCheck; source
   const ok = check.unmatched.length === 0;
   return (
     <p className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 text-xs", ok ? "text-muted-foreground" : "text-destructive")}>
-      {ok ? <CheckCircle size={14} weight="fill" className="text-primary" /> : <WarningCircle size={14} />}
+      {ok ? <CircleCheck className="size-3.5 text-primary" /> : <CircleAlert className="size-3.5" />}
       <span>
         数字核对：回答里 {check.total} 个数字{ok ? "全部对上" : `有 ${check.unmatched.length} 个对不上（${check.unmatched.join("、")}）`}
         ，其中 {check.from_sql} 个直接出自 SQL 结果，{check.derived} 个由代码按公式从 SQL 结果算出
@@ -162,18 +163,13 @@ function EvidenceList({ ids, all }: { ids: string[]; all: AttrEvidence[] }) {
         aria-expanded={open}
         className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
       >
-        <CaretRight size={11} className={cn("transition-transform", open && "rotate-90")} />
+        <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} />
         对应的 SQL（{list.map((e) => e.id).join("、")}）
       </button>
       {open && (
         <div className="mt-2 space-y-3">
           {list.map((e) => (
-            <div key={e.id} className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">
-                <span className="font-mono text-foreground/80">{e.id}</span> {e.purpose} · {(e.elapsed_s * 1000).toFixed(0)} ms · {e.rows.length} 行
-              </p>
-              <SqlBlock sql={e.sql} />
-            </div>
+            <SqlBlock key={e.id} sql={e.sql} title={`${e.id} · ${e.purpose} · ${(e.elapsed_s * 1000).toFixed(0)} ms · ${e.rows.length} 行`} />
           ))}
         </div>
       )}
@@ -240,7 +236,6 @@ function Breakdowns({ list, m, all }: { list: AttrBreakdown[]; m: Metric; all: A
 export function AttributionView({ data }: { data: Attribution }) {
   const m = data.metric;
   const t = data.total;
-  const [showAll, setShowAll] = useState(false);
   return (
     <section className="space-y-6">
       <div className="rounded-lg border px-4 py-3">
@@ -288,46 +283,40 @@ export function AttributionView({ data }: { data: Attribution }) {
             去掉 {r.removed} 之后，剩余变化 <span className="font-mono">{fmtChange(m, r.change)}</span>
           </p>
         ))}
-        {data.stop_reason && <p className="text-xs text-muted-foreground">停止下钻的理由：{data.stop_reason}。</p>}
+        {data.stop_reason && <p className="text-xs text-muted-foreground">停止下钻：{data.stop_reason}。</p>}
       </div>
 
-      {data.breakdowns.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium">第一层：按各维度分解</h3>
-          <Breakdowns list={data.breakdowns} m={m} all={data.evidence} />
-        </div>
-      )}
-
-      {data.drill.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-medium">第二层：在 {data.drill[0].within.map((w) => `${w.name}=${w.label}`).join(" × ")} 之内再拆</h3>
-          <Breakdowns list={data.drill} m={m} all={data.evidence} />
-        </div>
-      )}
-
-      <div className="space-y-2">
-        <button
-          onClick={() => setShowAll((o) => !o)}
-          aria-expanded={showAll}
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <CaretRight size={12} className={cn("transition-transform", showAll && "rotate-90")} />
-          这次归因执行的全部 SQL（{data.evidence.length} 条，只读）
-        </button>
-        {showAll && (
-          <ol className="space-y-3">
-            {data.evidence.map((e) => (
-              <li key={e.id} className="space-y-1.5">
-                <p className="text-xs text-muted-foreground">
-                  <span className="font-mono text-foreground/80">{e.id}</span> {e.purpose} · {(e.elapsed_s * 1000).toFixed(0)} ms · {e.rows.length} 行
-                </p>
-                <SqlBlock sql={e.sql} />
-              </li>
-            ))}
-          </ol>
+      <Accordion multiple className="rounded-lg border px-4">
+        {data.breakdowns.length > 0 && (
+          <AccordionItem value="l1">
+            <AccordionTrigger>第一层：按 {data.breakdowns.length} 个维度分解</AccordionTrigger>
+            <AccordionContent>
+              <Breakdowns list={data.breakdowns} m={m} all={data.evidence} />
+            </AccordionContent>
+          </AccordionItem>
         )}
-        {data.skipped.length > 0 && <p className="text-xs text-muted-foreground">没有用上的维度：{data.skipped.join("；")}</p>}
-      </div>
+        {data.drill.length > 0 && (
+          <AccordionItem value="l2">
+            <AccordionTrigger>第二层：在 {data.drill[0].within.map((w) => `${w.name}=${w.label}`).join(" × ")} 之内再拆</AccordionTrigger>
+            <AccordionContent>
+              <Breakdowns list={data.drill} m={m} all={data.evidence} />
+            </AccordionContent>
+          </AccordionItem>
+        )}
+        <AccordionItem value="sql">
+          <AccordionTrigger>执行的全部 SQL（{data.evidence.length} 条，只读）</AccordionTrigger>
+          <AccordionContent>
+            <ol className="space-y-3">
+              {data.evidence.map((e) => (
+                <li key={e.id}>
+                  <SqlBlock sql={e.sql} title={`${e.id} · ${e.purpose} · ${(e.elapsed_s * 1000).toFixed(0)} ms · ${e.rows.length} 行`} />
+                </li>
+              ))}
+            </ol>
+            {data.skipped.length > 0 && <p className="mt-3 text-xs text-muted-foreground">没有用上的维度：{data.skipped.join("；")}</p>}
+          </AccordionContent>
+        </AccordionItem>
+      </Accordion>
     </section>
   );
 }

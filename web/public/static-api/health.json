@@ -1,0 +1,1 @@
+{"store": "memory", "model": "replay", "replay": true, "api_key": true, "rate_limit_per_min": 20, "max_inflight": 8}

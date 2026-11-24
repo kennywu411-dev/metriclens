@@ -2,27 +2,48 @@
 
 [![CI](https://github.com/kennywu411-dev/metriclens/actions/workflows/ci.yml/badge.svg)](https://github.com/kennywu411-dev/metriclens/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/python-3.12-blue) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-用中文问经营数据：能问"是多少"，也能问"为什么变了"。问一个数，系统写 SQL 查出来；问一个指标为什么变了，系统按国家、品类、客户、单据逐层拆开找原因，结论里的每个数字都能追溯到执行过的 SQL。
+用中文问经营数据：能问"是多少"，也能问"为什么变了"。问一个数，Agent 写 SQL、在只读库上执行、报错了带着报错自己改；问一个指标为什么变了，按国家、品类、客户、单据逐层拆开找原因，结论里的每个数字都能追溯到执行过的 SQL。
 
-**[在线回放](https://kennywu411-dev.github.io/metriclens/)**：11 个问题的真实运行记录（3 个"为什么"、8 个"是多少"），逐步看分解、下钻、数字核对、生成的 SQL、纠错和行列级权限，以及每一步的耗时与花费，不用装环境。
+**[在线演示](https://kennywu411-dev.github.io/metriclens/)**：就是这个应用本身，播放录制的真实运行（不调模型、不用装环境），每个示例问题旁边写着它演示什么：自动纠错、多轮追问、行列级权限、缓存命中、归因。
 
-| | |
-|---|---|
-| 给谁用 | 每周看数的经营负责人和运营：不会写 SQL，但需要知道"掉了多少"和"掉在哪" |
-| 解决什么 | 问数工具只回答"是多少"；追问"为什么"时，通用做法是让模型自己看着数字说，说得对不对、数字哪来的都没有保证 |
-| 怎么做 | 归因的分解、排序、下钻由 SQL 和代码完成，模型不做算术；回答里的每个数字逐个和 SQL 结果核对，对不上不输出；跑在真实交易数据上（UCI Online Retail II，107 万行） |
+![演示：归因的执行过程、自动纠错、多轮追问、行列级权限](docs/images/demo.gif)
 
-| 归因找得准不准 | 数字靠不靠得住 | 花多少钱 |
+| 数字靠得住 | 问数准确率 | 权限由代码强制 |
 |---|---|---|
-| 第一原因命中 31.8%（留出集 22 例，区间 16–53%）；让问数流程直接回答是 0% | 98 个回答、1,151 个数字 100% 能对上 SQL 结果或事实表；让模型自主下钻时只有 64–72% | 单次归因 $0.0007（Haiku），是自主 Agent 的 1/7；两者命中率没有显著差别 |
+| 归因回答里 1,151 个数字 100% 对上 SQL 结果；让模型自主下钻时只有 64–72% | BIRD 500 题，Haiku 63.0% → 68.0%（取值核对 + 执行纠错，p=0.008） | 46 个绕过测试全部拦截，评测越权 0/170 |
 
-命中率不高，没有回避：真实数据里大客户、畅销品每个月本来就有进有出，量级和这种进出差不多的异常（大客户流失、单品断货），三种做法都找不到。详见下面"指标异动归因"一节和 [docs/numbers.md](docs/numbers.md)。
+跑在真实交易数据上（UCI Online Retail II，107 万行）。归因第一原因命中 31.8%（留出集 22 例，区间 16–53%），不高，原因见下面"指标异动归因"一节和[局限](#局限)。评测由 [evalkit](https://github.com/kennywu411-dev/evalkit) 运行和统计，所有数字和运行 ID 在 [docs/numbers.md](docs/numbers.md)。
 
-![归因视图](docs/images/attribution.png)
+## 快速开始
 
-问数部分的重点不在功能多，而在每个选型都有对照实验：用固定流程还是 Agent、要不要 schema 检索、用哪个模型、要不要路由、要不要指标语义层，都在同一批题上做了配对检验。评测由 [evalkit](https://github.com/kennywu411-dev/evalkit) 运行和统计，所有数字和运行 ID 在 [docs/numbers.md](docs/numbers.md)。
+```bash
+make demo        # 回放模式：不需要 API key，自动准备两个演示库、启动前后端、打开浏览器
+```
 
-![演示](docs/images/demo.gif)
+```bash
+cp .env.example .env   # 填 ANTHROPIC_API_KEY
+make live              # 实时模式：可以自由提问，归因计划可以改了再算
+make test              # 后端测试；make e2e 在回放模式下把演示流程从头点到尾
+make gate              # 离线评测门禁：标准答案跑全管线必须 100%（不花钱，需先下载 BIRD 数据；CI 每次推送都跑）
+```
+
+## 它是怎么工作的
+
+问数是一个固定流程的 LangGraph 状态机（`scripts/export_graph.py` 从运行时编译的图导出）：
+
+```mermaid
+graph LR
+  start([问题]) --> generate[生成 SQL]
+  generate --> execute[只读执行]
+  execute --> check{检查：报错 / 空结果 / 取值不存在}
+  check -- 有问题 --> correct[带着报错修正]
+  correct -- 最多 3 次 --> execute
+  check -- 没问题 --> answer([回答 + 表格 + 图表])
+```
+
+"为什么"类问题走归因：模型只做两件事——把问题映射成"指标 + 本期 + 基期"、把事实表写成结论；分解、排序、下钻、剥离全部是 SQL 和代码。回答里的每个数字逐个和 SQL 结果核对，对不上重写，再不行改用模板。映射错了可以在界面上改计划重新下钻（人在回路），这时跳过模型映射。
+
+界面上每一步都摊开：生成了什么 SQL、哪里报错、怎么改的、用了哪些口径、执行了哪些 SQL、花了多少钱。可选接入 [Langfuse](docs/tracing.md) 追踪每次模型调用的 token、花费和耗时；回答下面可以点 👍 / 👎，👎 连同原因记成 bad case，评测页能看到；`make feedback-cases` 把它们整理成待审评测用例，人工写好标准答案后执行比对，分出"模型真错"和"口径问题"，真错的并入评测集做回归。
 
 ## 主要结论
 
@@ -188,7 +209,7 @@ uv run python scripts/load_test.py --base http://127.0.0.1:8010
 
 ## 运行
 
-需要 Python 3.12（用 uv 管理）、Node 20+，Redis 可选。
+需要 Python 3.12（用 uv 管理）、Node 20+，Redis 可选。只想看演示用上面的 `make demo` 就够了；下面是完整环境（含 BIRD 评测库）。
 
 ```bash
 uv sync
@@ -208,7 +229,7 @@ npm --prefix web run dev                    # http://localhost:3000
 
 后端接口都在 `/api/*` 下（健康检查 `GET /api/health`）；前端通过环境变量 `NEXT_PUBLIC_API_BASE` 找后端，默认 `http://localhost:8000`。没有 Redis 时服务自动退回内存存储，`uv run pytest -q` 会跳过 6 个需要 Redis 的测试，其余照常通过。
 
-Docker：先下载数据，再 `docker compose up --build`，打开 http://localhost:3000。数据目录只读挂载，不打进镜像。
+Docker：先准备数据（`make demo` 会自动生成两个演示库），再 `docker compose up --build`，打开 http://localhost:3000；不需要 key 的回放版是 `make docker-demo`。数据目录只读挂载，不打进镜像。
 
 跑评测（不加 `--yes` 只打印预估花费）：
 

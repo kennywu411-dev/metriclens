@@ -2,7 +2,9 @@
 
 启动：uv run uvicorn metriclens.api:app --reload --port 8000
 环境变量：REDIS_URL（默认 redis://localhost:6379/0，连不上自动退回内存）
-          METRICLENS_MODEL（默认 sonnet；simulated = 不调 API、只模拟延迟，压测用）
+          METRICLENS_MODEL（默认 sonnet；simulated = 不调 API、只模拟延迟，压测用；
+                            replay = 不调 API、重放 demo/replays.json 里的真实运行记录，演示用）
+          METRICLENS_REPLAY_SPEED（replay 模式的播放倍速，默认 1）
           METRICLENS_RATE_LIMIT（每用户每分钟问数次数，默认 20）
           METRICLENS_MAX_INFLIGHT（同时调用模型的请求上限，默认 8）
           METRICLENS_SIM_LATENCY_S（simulated 模式下每次模型调用的延迟，默认 2.0）
@@ -33,7 +35,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-from metriclens import config, rls, tools
+from metriclens import attribution, config, feedback, replay, rls, tools
 from metriclens.llm import SimulatedLLM
 from metriclens.quality import report as quality_report
 from metriclens.semantic import load_layer
@@ -66,6 +68,8 @@ class AskRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     db_id: str = Field(min_length=1, max_length=64)
     question: str = Field(min_length=1, max_length=1000)
+    # 用户确认或修改过的归因计划（人在回路）；给了就跳过模型映射，直接按它下钻
+    plan: attribution.AttributionPlan | None = None
 
 
 @cache
@@ -102,9 +106,16 @@ def user_id_of(request: Request) -> str:
     return uid
 
 
-def _make_service(store) -> ChatService:
+NO_KEY_MODES = {"simulated", "replay"}
+
+
+def _make_service(store) -> ChatService | replay.ReplayService:
     model = os.environ.get("METRICLENS_MODEL", "sonnet")
     max_inflight = int(os.environ.get("METRICLENS_MAX_INFLIGHT", MAX_INFLIGHT))
+    if model == "replay":
+        return replay.ReplayService(
+            store, speed=float(os.environ.get("METRICLENS_REPLAY_SPEED", "1"))
+        )
     if model == "simulated":
         latency = float(os.environ.get("METRICLENS_SIM_LATENCY_S", "2.0"))
         return ChatService(
@@ -126,10 +137,11 @@ def create_app(
     async def lifespan(app: FastAPI):
         if service is None:
             load_dotenv(config.ROOT / ".env")
-            if os.environ.get("METRICLENS_MODEL", "sonnet") != "simulated" and api_key_missing():
+            mode = os.environ.get("METRICLENS_MODEL", "sonnet")
+            if mode not in NO_KEY_MODES and api_key_missing():
                 log.warning(
                     "未设置 ANTHROPIC_API_KEY：服务可以启动，但问数会失败。"
-                    "请复制 .env.example 为 .env 并填写后重启"
+                    "请复制 .env.example 为 .env 并填写后重启，或用 METRICLENS_MODEL=replay 演示"
                 )
             store = await make_store(os.environ.get("REDIS_URL", "redis://localhost:6379/0"))
             app.state.service = _make_service(store)
@@ -147,7 +159,7 @@ def create_app(
             ).split(",")
             if o.strip()
         ],
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "DELETE"],  # 反馈是 POST
         allow_headers=["*"],
     )
 
@@ -157,13 +169,20 @@ def create_app(
         return {
             "store": svc.store.name,
             "model": svc.model,
+            "replay": svc.model == "replay",
+            "api_key": not api_key_missing(),
             "rate_limit_per_min": rate_limit_per_min,
             "max_inflight": svc.max_inflight,
         }
 
     @app.get("/api/databases")
     async def databases():
-        return [{"db_id": d, "tables": len(tools.list_tables(d))} for d in tools.list_databases()]
+        """回放模式只列有录制记录的库：其他库问什么都只能返回"没有录制"。"""
+        dbs = tools.list_databases()
+        if app.state.service.model == "replay":
+            recorded = replay.databases(app.state.service.turns)
+            dbs = [d for d in dbs if d in recorded]
+        return [{"db_id": d, "tables": len(tools.list_tables(d))} for d in dbs]
 
     @app.get("/api/databases/{db_id}/schema")
     async def schema(db_id: str, request: Request):
@@ -212,13 +231,36 @@ def create_app(
         return await asyncio.to_thread(quality_report, db_id, day)
 
     @app.get("/api/databases/{db_id}/examples")
-    async def examples(db_id: str):
-        """示例问题：BIRD 库从题库里抽；自己接入的库用指标字典里写的。"""
+    async def examples(db_id: str, request: Request):
+        """示例问题：回放模式给录制过的问题；BIRD 库从题库里抽；自己接入的库用指标字典里写的。"""
+        if app.state.service.model == "replay":
+            return replay.examples(db_id, role_of(request), app.state.service.turns)
         found = _examples().get(db_id)
         if found:
             return found
         layer = load_layer(db_id) if db_id in tools.list_databases() else None
         return layer.examples if layer else []
+
+    @app.get("/api/databases/{db_id}/attribution_options")
+    async def attribution_options(db_id: str):
+        """修改归因计划时可选的指标和维度（只列支持归因的指标）。"""
+        layer = load_layer(db_id) if db_id in tools.list_databases() else None
+        if not attribution.supports(layer):
+            raise HTTPException(404, f"{db_id} 没有配置归因")
+        return {
+            "metrics": [
+                {"id": m.id, "name": m.name} for m in attribution.attributable_metrics(layer)
+            ],
+            "dimensions": [{"id": k, "name": d.name} for k, d in layer.dimensions.items()],
+        }
+
+    @app.get("/api/databases/{db_id}/example_tags")
+    async def example_tags(db_id: str, request: Request):
+        """回放模式：示例问题演示的能力（如"SQL 报错后自动纠错"）。实时模式返回空。"""
+        if app.state.service.model != "replay":
+            return {}
+        items = replay.tagged_examples(db_id, role_of(request), app.state.service.turns)
+        return {i["question"]: i["tag"] for i in items}
 
     async def check_rate(svc: ChatService, user_id: str) -> None:
         """固定窗口：每个用户每分钟一个计数 key。缓存命中也计数，限制的是请求频率而不只是花费。"""
@@ -247,12 +289,17 @@ def create_app(
             # 流已经是 200 了，异常只能变成 error 事件发出去，不能让前端收到一段空流或 traceback
             try:
                 async for e in svc.ask(
-                    req.session_id, req.db_id, req.question, user_id=user_id, role=role
+                    req.session_id,
+                    req.db_id,
+                    req.question,
+                    user_id=user_id,
+                    role=role,
+                    plan=req.plan,
                 ):
                     yield sse(e["event"], e["data"])
             except Exception as e:
                 if is_auth_error(e):
-                    message = NO_KEY_MESSAGE
+                    message = NO_KEY_MESSAGE + "；也可以用 METRICLENS_MODEL=replay 启动回放模式"
                 else:
                     log.exception("问数失败：%s", e)
                     message = INTERNAL_ERROR_MESSAGE
@@ -263,6 +310,18 @@ def create_app(
 
         # ping：长查询时定期发心跳注释行，防止代理或浏览器判定连接空闲而断开
         return EventSourceResponse(events(), ping=HEARTBEAT_S)
+
+    @app.post("/api/feedback")
+    async def add_feedback(fb: feedback.Feedback, request: Request):
+        """回答下的 👍 / 👎：追加写进 JSONL，👎 是 bad case 的来源。"""
+        rec = await asyncio.to_thread(feedback.add, fb, user_id_of(request), role_of(request))
+        return {"ok": True, "ts": rec["ts"]}
+
+    @app.get("/api/feedback")
+    async def list_feedback(rating: str | None = None, limit: int = 50):
+        if rating not in (None, "up", "down"):
+            raise HTTPException(400, "rating 只能是 up 或 down")
+        return await asyncio.to_thread(feedback.recent, min(max(limit, 1), 200), rating)
 
     @app.delete("/api/cache/{db_id}")
     async def clear_cache(db_id: str):

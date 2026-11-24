@@ -662,3 +662,53 @@ def test_examples_endpoint_falls_back_to_the_dictionary(retail):
     assert len(examples) == 4 and sum(at.is_why_question(q) for q in examples) == 2
     roles = asyncio.run(get("/api/databases/retail_ops/roles"))
     assert {r["role"] for r in roles} == {"analyst", "overseas_manager"}
+
+
+# ---------- 人在回路：用户确认 / 修改过的归因计划 ----------
+
+
+def test_confirmed_plan_skips_the_model_mapping_step(retail):
+    _with_big_return(retail)
+    answer = "退货率从 0.92% 升到 77.85%，主要是退货单 C999。"
+    llm = ScriptedLLM([answer])  # 只剩写结论一次调用；如果还去映射计划，脚本会用错
+    svc = ChatService(MemoryStore(), llm_factory=lambda: llm)
+
+    async def go():
+        return [
+            e async for e in svc.ask("s", "retail_ops", "看一下退货率的变化", plan=_plan_json())
+        ]
+
+    events = asyncio.run(go())
+    first = events[0]["data"]
+    assert first["name"] == "attr_plan" and first["confirmed"] is True
+    assert first["metric_id"] == "return_rate"
+    assert next(e["data"] for e in events if e["event"] == "answer")["text"] == answer
+
+
+def test_invalid_confirmed_plan_is_an_error_not_a_fallback(retail):
+    svc = ChatService(MemoryStore(), llm_factory=lambda: ScriptedLLM([]))
+    bad = plan(base_start="2011-06-10", base_end="2011-06-20")  # 和本期重叠
+
+    async def go():
+        return [e async for e in svc.ask("s", "retail_ops", "为什么", plan=bad)]
+
+    events = asyncio.run(go())
+    assert [e["event"] for e in events] == ["error", "done"]
+    assert "重叠" in events[0]["data"]["message"]
+
+
+def test_attribution_options_endpoint(retail):
+    import httpx
+
+    from metriclens.api import create_app
+
+    app = create_app(ChatService(MemoryStore(), llm_factory=lambda: ScriptedLLM([])))
+
+    async def get(path):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            return await c.get(path)
+
+    opts = asyncio.run(get("/api/databases/retail_ops/attribution_options")).json()
+    assert {"id": "return_rate", "name": "退货率"} in opts["metrics"]
+    assert opts["dimensions"]

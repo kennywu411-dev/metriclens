@@ -1,5 +1,7 @@
 # Bad case
 
+> 线上的 bad case 来自回答下面的 👎：`make feedback-cases` 把它们按问题合并成待审用例，人工写口径和标准答案后 `make feedback-check` 执行比对，结论分三种，model_wrong（模型真错，并入评测集做回归）、model_right（结果其实对，是口径或表述问题，像下面的 q115）、gold_error（标准答案写错了）。哪些题进哪套评测集由人决定，脚本不改评测集。
+
 前三个案例来自 NL2SQL 评测，分别对应三种情况：标准答案错、标准答案的隐蔽 bug、模型真错；第四个来自 v1.6 的归因评测（真实数据）。都来自 Sonnet 最终配置 E4（`e4-3463b8`），细节见 `docs/failure/判定表.md`。
 
 ---

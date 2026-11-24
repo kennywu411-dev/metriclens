@@ -1,16 +1,14 @@
-"""录 README 用的演示视频：无头 Chrome 自动操作界面，用 CDP 录屏，再用 ffmpeg 合成 MP4 和 GIF。
+"""录 README 用的演示视频和截图。
 
-流程：提问 → 流式步骤 → SQL → 图表 → 追问 → 评测看板。
-和 scripts/screenshots.py 一样不需要人工操作；界面改了可以一键重录。
+无头 Chrome 自动操作界面，用 CDP 录屏，再用 ffmpeg 合成 MP4 和 GIF。
 
-前提：后端和前端已启动。新问题会真实调用模型（Sonnet 每题约 $0.005）；
-只想试录流程、不花钱时，用模拟模型另起一套服务：
-  METRICLENS_MODEL=simulated METRICLENS_CORS_ORIGINS=http://localhost:3001 \\
-    uv run uvicorn metriclens.api:app --port 8001
-  NEXT_PUBLIC_API_BASE=http://localhost:8001 npm --prefix web run dev -- -p 3001
-  uv run python scripts/record_demo.py --base http://localhost:3001 --name demo-trial
+流程：归因（执行过程 → 数字核对 → 原因 → 分维度分解）→ 自动纠错（报错的 SQL 和修正后的 SQL）
+→ 多轮追问 → 切换角色看行列级权限 → 评测页。顺手截 attribution.png、chat.png、eval.png。
 
-用法：uv run python scripts/record_demo.py            # 输出 docs/images/demo.mp4 和 demo.gif
+在回放模式下录，不调模型、不花钱，画面里的 SQL、结果、耗时、花费都是录制时的真实输出：
+  make demo                                        # 或者自己起回放模式的前后端
+  uv run python scripts/record_demo.py --base http://localhost:3000
+界面改了可以一键重录。
 """
 
 from __future__ import annotations
@@ -34,10 +32,7 @@ CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 PORT = 9334
 W, H = 1440, 900
 
-QUESTIONS = [
-    "各出版商的超级英雄数量，前 8 名是哪些？",
-    "那只看 Marvel Comics，男女各多少人？占比如何？",
-]
+SHOT_DIR = OUT
 
 
 class Recorder:
@@ -98,6 +93,30 @@ class Recorder:
         raise TimeoutError(expr)
 
 
+async def click(rec: Recorder, expr: str, wait: float = 0.6):
+    """用真实鼠标事件点击 expr 选中的元素（base-ui 的下拉框只认指针事件）。"""
+    await rec.wait_for(f"!!({expr})")
+    box = await rec.js(
+        f"(() => {{ const e = {expr}; e.scrollIntoView({{block: 'center'}}); "
+        "const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()"
+    )
+    x, y = box
+    await rec.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    await asyncio.sleep(0.25)
+    for kind in ("mousePressed", "mouseReleased"):
+        await rec.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    await asyncio.sleep(wait)
+
+
+def by_text(text: str, tag: str = "button") -> str:
+    return f"[...document.querySelectorAll('{tag}')].find(e => e.innerText.includes({text!r}))"
+
+
+async def pick(rec: Recorder, label: str, option: str):
+    await click(rec, f"document.querySelector('[aria-label=\"{label}\"]')", 0.5)
+    await click(rec, by_text(option, "[role=option]"), 1.0)
+
+
 async def type_question(rec: Recorder, text: str):
     await rec.js("document.querySelector('textarea#q').focus()")
     for ch in text:  # 逐字输入，看起来像真人在打字
@@ -107,13 +126,42 @@ async def type_question(rec: Recorder, text: str):
     await rec.js("document.querySelector('button[aria-label=\"发送\"]').click()")
 
 
-async def ask(rec: Recorder, text: str, turn: int):
-    await type_question(rec, text)
+async def wait_done(rec: Recorder, n: int):
+    """等第 n 个回答结束（底部出现耗时和花费那一行）。"""
     await rec.wait_for(
-        f"document.querySelectorAll('article').length >= {turn} && "
-        f"[...document.querySelectorAll('article')][{turn - 1}].innerText.includes('$')"
+        f"[...document.querySelectorAll('.is-assistant')].length >= {n} && "
+        f"[...document.querySelectorAll('.is-assistant')][{n - 1}].innerText.includes('$0.')"
     )
-    await asyncio.sleep(3.0)  # 停留看图表
+
+
+SCROLLER = (
+    "[...document.querySelectorAll('[role=log] *')]"
+    ".find(e => ['auto', 'scroll'].includes(getComputedStyle(e).overflowY))"
+)
+
+
+async def scroll_chat(rec: Recorder, to: str, seconds: float = 1.5):
+    """用真实滚轮事件平滑滚到让 to 选中的元素出现在顶部附近。
+
+    直接改 scrollTop 时无头 Chrome 不会重绘新露出来的区域，截图下半截是空的。
+    """
+    delta = await rec.js(
+        f"(() => {{ const s = {SCROLLER}, e = {to}; if (!s || !e) return null; "
+        "return e.getBoundingClientRect().top - s.getBoundingClientRect().top - 24; })()"
+    )
+    if not delta:
+        return
+    steps = max(1, int(seconds * 30))
+    for _ in range(steps):
+        await rec.call(
+            "Input.dispatchMouseEvent",
+            type="mouseWheel",
+            x=W * 0.6,
+            y=H * 0.5,
+            deltaX=0,
+            deltaY=delta / steps,
+        )
+        await asyncio.sleep(seconds / steps)
 
 
 async def smooth_scroll(rec: Recorder, total: int, seconds: float):
@@ -121,6 +169,58 @@ async def smooth_scroll(rec: Recorder, total: int, seconds: float):
     for _ in range(steps):
         await rec.js(f"window.scrollBy(0, {total / steps})")
         await asyncio.sleep(seconds / steps)
+
+
+async def shot(rec: Recorder, name: str):
+    await asyncio.sleep(0.8)  # 刚滚动完时下方还没绘制（content-visibility: auto）
+    r = await rec.call("Page.captureScreenshot", format="png")
+    (SHOT_DIR / name).write_bytes(base64.b64decode(r["data"]))
+    print(f"已保存 docs/images/{name}")
+
+
+async def scenario(rec: Recorder, base: str):
+    # 1. 归因：执行过程 → 结论和数字核对 → 原因 → 各维度分解
+    await click(rec, by_text("2011 年 1 月退货率为什么"), 0.2)
+    await wait_done(rec, 1)
+    await asyncio.sleep(1.5)
+    await scroll_chat(rec, by_text("写结论并核对数字", "span"), 2)
+    await asyncio.sleep(1.5)
+    await shot(rec, "attribution.png")
+    await scroll_chat(rec, by_text("原因（按重要性）", "h3"), 1.5)
+    await click(rec, by_text("第一层：按"), 1.5)
+    await scroll_chat(rec, by_text("第一层：按"), 1.5)
+    await asyncio.sleep(2.5)
+
+    # 2. 自动纠错：换到电商库，SQL 报错 → 带着报错修正
+    await pick(rec, "数据库", "shop_ops")
+    await asyncio.sleep(1)
+    await click(rec, by_text("标价的标准差"), 0.2)
+    await wait_done(rec, 1)
+    await asyncio.sleep(0.8)
+    await scroll_chat(rec, "document.querySelector('.is-assistant')", 1.2)
+    await asyncio.sleep(3)
+    await shot(rec, "chat.png")
+
+    # 3. 多轮追问：答完点录制过的追问建议
+    await type_question(rec, "2025 年每个月的销售额是多少？")
+    await wait_done(rec, 2)
+    await asyncio.sleep(1.5)
+    await click(rec, by_text("只看数码品类呢"), 0.2)
+    await wait_done(rec, 3)
+    await asyncio.sleep(2.5)
+
+    # 4. 行列级权限：换成运营，问毛利（依赖成本价）
+    await pick(rec, "以谁的身份查", "运营")
+    await click(rec, by_text("毛利最高的品牌"), 0.2)
+    await wait_done(rec, 1)
+    await asyncio.sleep(3)
+
+    # 5. 评测页
+    await click(rec, by_text("评测", "a"), 2.5)
+    await shot(rec, "eval.png")
+    await asyncio.sleep(1)
+    await smooth_scroll(rec, 900, 4)
+    await asyncio.sleep(1.5)
 
 
 async def record(base: str, frame_dir: Path) -> list[tuple[float, Path]]:
@@ -162,23 +262,20 @@ async def record(base: str, frame_dir: Path) -> list[tuple[float, Path]]:
             )
             await rec.call("Page.navigate", url=base)
             await asyncio.sleep(2)
-            await rec.js("localStorage.setItem('dp-theme', 'dark')")
-            await rec.call("Page.navigate", url=base)
-            await rec.wait_for(
-                "document.querySelector('select') && document.querySelector('select').value"
+            await rec.js(
+                "localStorage.setItem('dp-theme', 'dark');"
+                "localStorage.setItem('ml-workspace', "
+                "JSON.stringify({db: 'retail_ops', role: 'analyst'}))"
             )
+            await rec.call("Page.navigate", url=base)
+            await rec.wait_for(f"!!({by_text('2011 年 1 月退货率为什么')})")
             await asyncio.sleep(1)
 
             await rec.call(
                 "Page.startScreencast", format="jpeg", quality=85, maxWidth=W, maxHeight=H
             )
             await asyncio.sleep(1.5)
-            for i, q in enumerate(QUESTIONS, 1):
-                await ask(rec, q, i)
-            await rec.call("Page.navigate", url=f"{base}/eval")
-            await asyncio.sleep(3)
-            await smooth_scroll(rec, 1800, 6)
-            await asyncio.sleep(2)
+            await scenario(rec, base)
             await rec.call("Page.stopScreencast")
             rec.reader.cancel()
             return rec.frames
@@ -232,8 +329,8 @@ def encode(frames: list[tuple[float, Path]], name: str, work: Path) -> None:
         common
         + [
             "-vf",
-            "fps=8,scale=960:-1:flags=lanczos,split[a][b];"
-            "[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=bayer",
+            "fps=6,scale=880:-1:flags=lanczos,split[a][b];"
+            "[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3",
             str(gif),
         ],
         check=True,

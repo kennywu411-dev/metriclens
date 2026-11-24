@@ -1,5 +1,6 @@
 # 一键启动：docker compose up --build   →   http://localhost:3000
-# 前提：已运行 scripts/download_data.py 下载数据；.env 里有 ANTHROPIC_API_KEY。
+# 前提：data/ 里有数据库（make demo 会自动准备两个演示库）；实时模式需要 .env 里的 ANTHROPIC_API_KEY。
+# 回放模式（不需要 key）：METRICLENS_MODEL=replay docker compose up --build，或 make docker-demo
 services:
   redis:
     image: redis:7-alpine
@@ -13,9 +14,12 @@ services:
 
   api:
     build: .
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       REDIS_URL: redis://redis:6379/0
+      METRICLENS_MODEL: ${METRICLENS_MODEL:-sonnet}
     volumes:
       - ./data:/app/data:ro
     ports:

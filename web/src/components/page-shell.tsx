@@ -1,31 +1,38 @@
 "use client";
 
-import { Moon, Sun } from "@phosphor-icons/react";
+import { AppShell } from "@/components/app-shell";
+import { useWorkspace } from "@/lib/workspace";
 
-import { TopNav } from "@/components/top-nav";
-import { toggleTheme, useIsDark } from "@/lib/theme";
-
-/** 指标目录、数据质量等独立页面的外框：顶栏 + 标题 + 说明。 */
-export function PageShell({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
-  const dark = useIsDark();
+/** 指标目录、数据质量、评测等独立页面：外壳 + 标题 + 一句说明。 */
+export function PageShell({
+  title,
+  note,
+  showDb = true,
+  children,
+}: {
+  title: string;
+  note?: string;
+  /** 页面内容跟当前库有关时在顶栏显示库名 */
+  showDb?: boolean;
+  children: React.ReactNode;
+}) {
+  const { db } = useWorkspace();
   return (
-    <div className="min-h-[100dvh]">
-      <header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b bg-background/90 px-4 backdrop-blur md:px-8">
-        <span className="font-medium tracking-tight">MetricLens</span>
-        <div className="flex items-center gap-2">
-          <TopNav />
-          <button onClick={toggleTheme} aria-label="切换深浅色" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
-            {dark ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
-        </div>
-      </header>
-      <main className="mx-auto max-w-6xl space-y-10 px-4 py-10 md:px-8">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight">{title}</h1>
-          {note && <p className="mt-2 max-w-[70ch] text-sm leading-relaxed text-muted-foreground">{note}</p>}
+    <AppShell
+      title={
+        <span className="text-muted-foreground">
+          <span className="text-foreground">{title}</span>
+          {showDb && db && <span className="ml-2 font-mono text-xs">{db}</span>}
+        </span>
+      }
+    >
+      <main className="mx-auto w-full max-w-5xl space-y-10 px-4 py-10 md:px-8">
+        <div className="space-y-2">
+          <h1 className="text-2xl font-medium tracking-tight text-balance">{title}</h1>
+          {note && <p className="max-w-[65ch] text-sm leading-relaxed text-muted-foreground">{note}</p>}
         </div>
         {children}
       </main>
-    </div>
+    </AppShell>
   );
 }

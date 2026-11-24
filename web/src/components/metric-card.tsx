@@ -1,6 +1,6 @@
 "use client";
 
-import { LockSimple } from "@phosphor-icons/react";
+import { Lock } from "lucide-react";
 
 import { SqlBlock } from "@/components/sql-block";
 import type { MetricDef } from "@/lib/api";
@@ -86,7 +86,7 @@ export function MetricDetail({ m, dimensionNames }: { m: MetricDef; dimensionNam
       {m.restricted.length > 0 && (
         <Field label="权限">
           <span className="inline-flex items-center gap-1 text-xs text-destructive">
-            <LockSimple size={12} />
+            <Lock size={12} />
             当前角色无权访问 {m.restricted.join("、")}，不能使用这个指标
           </span>
         </Field>

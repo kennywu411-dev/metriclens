@@ -23,7 +23,7 @@ import unicodedata
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 
-from metriclens import attribution, config, rls, tools
+from metriclens import attribution, config, rls, tools, tracing
 from metriclens.llm import LLM, ClaudeLLM
 from metriclens.pipeline import FixedPipeline, PipelineConfig
 from metriclens.semantic import Match, SemanticPipeline, load_layer
@@ -192,14 +192,30 @@ class ChatService:
         question: str,
         user_id: str = "anon",
         role: str | None = None,
+        plan: attribution.AttributionPlan | None = None,
     ) -> AsyncIterator[dict]:
+        """plan：用户确认或修改过的归因计划（人在回路）。给了就跳过模型映射这一步，直接按它下钻。"""
         session_key = f"dp:session:{user_id}:{session_id}"
-        async with self._lock(session_key):
-            async for e in self._ask(session_key, db_id, question, role):
-                yield e
+        trace = tracing.Trace(
+            "ask",
+            input={"question": question, "plan": plan.model_dump() if plan else None},
+            metadata={"db_id": db_id, "role": role, "model": self.model, "session": session_id},
+        )
+        try:
+            async with self._lock(session_key):
+                async for e in self._ask(session_key, db_id, question, role, plan):
+                    trace.observe(e)
+                    yield e
+        finally:
+            trace.end()
 
     async def _ask(
-        self, session_key: str, db_id: str, question: str, role: str | None = None
+        self,
+        session_key: str,
+        db_id: str,
+        question: str,
+        role: str | None = None,
+        plan: attribution.AttributionPlan | None = None,
     ) -> AsyncIterator[dict]:
         start = time.perf_counter()
         if db_id not in tools.list_databases():
@@ -224,7 +240,12 @@ class ChatService:
             )
             for t in history
         )
-        cache_key = self._cache_key(db_id, question, context, role)
+        cache_key = self._cache_key(
+            db_id,
+            question,
+            context + (f"-- Plan: {plan.model_dump_json()}\n" if plan else ""),
+            role,
+        )
 
         cached = await self.store.get_json(cache_key)
         if cached:
@@ -248,7 +269,7 @@ class ChatService:
                 self._replay(start, cached, session_key, session, db_id, question)
                 if cached
                 else self._generate(
-                    start, session_key, session, db_id, question, context, cache_key, role
+                    start, session_key, session, db_id, question, context, cache_key, role, plan
                 )
             )
             async for e in events:
@@ -274,8 +295,9 @@ class ChatService:
         context: str,
         cache_key: str,
         role: str | None = None,
+        plan: attribution.AttributionPlan | None = None,
     ) -> AsyncIterator[dict]:
-        llm = self.llm_factory()
+        llm = tracing.wrap(self.llm_factory())
         full_question = (
             f"{context}-- Current question (may refer to the previous ones): {question}"
             if context
@@ -283,11 +305,22 @@ class ChatService:
         )
         path = config.db_path(db_id)
         result, cost = None, 0.0
-        why = self.attribution_enabled and attribution.is_why_question(question)
+        why = self.attribution_enabled and (
+            plan is not None or attribution.is_why_question(question)
+        )
         if why and attribution.supports(load_layer(db_id)):
             fallback = False
             async for e in self._attribute(
-                start, llm, session_key, session, db_id, question, full_question, cache_key, role
+                start,
+                llm,
+                session_key,
+                session,
+                db_id,
+                question,
+                full_question,
+                cache_key,
+                role,
+                plan,
             ):
                 if e["event"] == "_fallback":
                     cost, fallback = e["data"]["cost"], True
@@ -389,24 +422,35 @@ class ChatService:
         full_question: str,
         cache_key: str,
         role: str | None,
+        plan_override: attribution.AttributionPlan | None = None,
     ) -> AsyncIterator[dict]:
-        """归因流程。计划映射不了时产出 _fallback（内部事件，不发给前端），由调用方退回普通问数。"""
+        """归因流程。计划映射不了时产出 _fallback（内部事件，不发给前端），由调用方退回普通问数。
+        plan_override：用户确认过的计划，跳过模型映射；不合法时直接报错，不退回普通问数。"""
         layer = load_layer(db_id)
 
         def step(name: str, **detail) -> dict:
             return {"event": "step", "data": {"name": name, "label": STEP_LABELS[name], **detail}}
 
-        plan, res = await attribution.make_plan(llm, layer, full_question)
-        cost = res.cost_usd
+        if plan_override is not None:
+            plan, cost = plan_override, 0.0
+        else:
+            plan, res = await attribution.make_plan(llm, layer, full_question)
+            cost = res.cost_usd
         try:
             scope = attribution.resolve_plan(layer, plan)
         except attribution.PlanError as e:
+            if plan_override is not None:
+                yield {"event": "error", "data": {"message": f"计划不合法：{e}"}}
+                yield {"event": "done", "data": self._done(start, False, cost)}
+                return
             yield {"event": "_fallback", "data": {"cost": cost, "reason": str(e)}}
             return
         metric = layer.metrics[scope.metric]
         yield step(
             "attr_plan",
             metric=metric.name,
+            metric_id=metric.id,
+            confirmed=plan_override is not None,
             base=list(scope.base),
             current=list(scope.current),
             filters=[{"dimension": k, "values": list(v)} for k, v in scope.filters],

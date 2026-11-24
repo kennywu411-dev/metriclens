@@ -1,13 +1,15 @@
 "use client";
 
-import { CaretRight, Moon, Sun } from "@phosphor-icons/react";
+import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
+import { Bar, BarChart, CartesianGrid, LabelList, XAxis, YAxis } from "recharts";
 
-import { ChartView } from "@/components/chart-view";
+import { FeedbackPanel } from "@/components/feedback-panel";
+import { PageShell } from "@/components/page-shell";
 import { SqlBlock } from "@/components/sql-block";
-import { TopNav } from "@/components/top-nav";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { type ChartConfig, ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import data from "@/data/eval.json";
-import { toggleTheme, useIsDark } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 type Stats = {
@@ -25,29 +27,41 @@ type Stats = {
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`;
 const pval = (p?: number) => (p === undefined ? "" : p < 0.001 ? "p<0.001" : `p=${p.toFixed(3)}`);
 
-function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
+/** 两组柱状图（shadcn Charts / Recharts）。Y 轴贴近数据范围，差几个点也看得出来。 */
+function PairBars({ rows, a, b, domain }: { rows: Record<string, string | number>[]; a: string; b: string; domain: [number, number] }) {
+  const config = {
+    [a]: { label: a, color: "var(--chart-1)" },
+    [b]: { label: b, color: "var(--chart-2)" },
+  } satisfies ChartConfig;
   return (
-    <section className="space-y-4">
-      <div>
-        <h2 className="text-lg font-medium tracking-tight">{title}</h2>
-        {note && <p className="mt-1 max-w-[70ch] text-sm leading-relaxed text-muted-foreground">{note}</p>}
-      </div>
-      {children}
-    </section>
+    <ChartContainer config={config} className="h-64 w-full">
+      <BarChart data={rows} margin={{ top: 20, left: -12, right: 4 }} barGap={4}>
+        <CartesianGrid vertical={false} />
+        <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8} />
+        <YAxis domain={domain} tickLine={false} axisLine={false} tickFormatter={(v) => `${v}%`} width={48} />
+        <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
+        <ChartLegend content={<ChartLegendContent />} />
+        {[a, b].map((k) => (
+          <Bar key={k} dataKey={k} fill={`var(--color-${k})`} radius={3} maxBarSize={28}>
+            <LabelList dataKey={k} position="top" className="fill-muted-foreground" fontSize={10} />
+          </Bar>
+        ))}
+      </BarChart>
+    </ChartContainer>
   );
 }
 
-function Kpi({ value, label, sub }: { value: string; label: string; sub: string }) {
+function Stat({ value, label, sub }: { value: string; label: string; sub: string }) {
   return (
-    <div className="border-l-2 border-primary/60 pl-4">
-      <div className="font-mono text-3xl font-medium tabular-nums tracking-tight">{value}</div>
-      <div className="mt-1 text-sm">{label}</div>
-      <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>
+    <div className="space-y-1">
+      <div className="font-mono text-2xl font-medium whitespace-nowrap tabular-nums tracking-tight">{value}</div>
+      <div className="text-sm">{label}</div>
+      <div className="text-xs leading-relaxed text-muted-foreground">{sub}</div>
     </div>
   );
 }
 
-function Table({ head, rows, align }: { head: string[]; rows: (string | number)[][]; align?: ("l" | "r")[] }) {
+function Table({ head, rows, align, wrap }: { head: string[]; rows: (string | number)[][]; align?: ("l" | "r")[]; wrap?: boolean }) {
   return (
     <div className="overflow-x-auto rounded-lg border">
       <table className="w-full text-sm">
@@ -64,7 +78,14 @@ function Table({ head, rows, align }: { head: string[]; rows: (string | number)[
           {rows.map((r, ri) => (
             <tr key={ri}>
               {r.map((c, ci) => (
-                <td key={ci} className={cn("whitespace-nowrap px-3 py-2", align?.[ci] === "r" && "text-right font-mono tabular-nums")}>
+                <td
+                  key={ci}
+                  className={cn(
+                    "px-3 py-2 align-top",
+                    wrap ? "min-w-[9rem] leading-relaxed" : "whitespace-nowrap",
+                    align?.[ci] === "r" && "text-right font-mono tabular-nums",
+                  )}
+                >
                   {c}
                 </td>
               ))}
@@ -78,14 +99,10 @@ function Table({ head, rows, align }: { head: string[]; rows: (string | number)[
 
 function Ladder() {
   const ladder = data.ladder as unknown as { key: string; label: string; run_id: string; sonnet: Stats; haiku: Stats }[];
-  const chart = {
-    columns: ["实验", "Sonnet", "Haiku"],
-    rows: ladder.map((l) => [l.key, +(l.sonnet.ex * 100).toFixed(1), +(l.haiku.ex * 100).toFixed(1)]),
-    truncated: false,
-  };
+  const rows = ladder.map((l) => ({ name: l.key, Sonnet: +(l.sonnet.ex * 100).toFixed(1), Haiku: +(l.haiku.ex * 100).toFixed(1) }));
   return (
     <>
-      <ChartView spec={{ type: "bar", x: "实验", y: ["Sonnet", "Haiku"] }} data={chart} />
+      <PairBars rows={rows} a="Sonnet" b="Haiku" domain={[55, 80]} />
       <Table
         head={["实验", "说明", "Sonnet EX", "相对上一步", "Haiku EX", "相对上一步", "Sonnet 单题成本", "Sonnet P50"]}
         align={["l", "l", "r", "r", "r", "r", "r", "r"]}
@@ -218,14 +235,10 @@ function Chinese() {
 
 function ShopOps() {
   const s = (data as unknown as { shop_ops: { models: { model: string; with_ev: number[]; no_ev: number[]; with_mean: number; no_mean: number }[] } }).shop_ops;
-  const chart = {
-    columns: ["模型", "有口径说明", "去掉口径说明"],
-    rows: s.models.map((m) => [m.model, +(m.with_mean * 100).toFixed(1), +(m.no_mean * 100).toFixed(1)]),
-    truncated: false,
-  };
+  const rows = s.models.map((m) => ({ name: m.model, 有口径说明: +(m.with_mean * 100).toFixed(1), 去掉口径说明: +(m.no_mean * 100).toFixed(1) }));
   return (
     <>
-      <ChartView spec={{ type: "bar", x: "模型", y: ["有口径说明", "去掉口径说明"] }} data={chart} />
+      <PairBars rows={rows} a="有口径说明" b="去掉口径说明" domain={[40, 100]} />
       <Table
         head={["模型", "有口径说明", "去掉口径说明", "下降"]}
         align={["l", "r", "r", "r"]}
@@ -251,7 +264,7 @@ function CaseRow({ c }: { c: Case }) {
   return (
     <li className="py-3">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-start gap-2 text-left" aria-expanded={open}>
-        <CaretRight size={12} className={cn("mt-1.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+        <ChevronRight className={cn("mt-1.5 size-3 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         <span className="w-14 shrink-0 font-mono text-xs leading-6 text-muted-foreground">q{c.qid}</span>
         <span className="flex-1 text-sm leading-6">{c.question}</span>
         <span
@@ -326,104 +339,126 @@ function Failures() {
   );
 }
 
+// 归因三种做法对照（留出集 22 例，冻结后只跑一次）。数字逐项抄自 docs/numbers.md「v1.6 指标异动归因」，
+// 运行 ID attr-holdout-4ab075；98 个回答、1,151 个数字是 dev + 留出两个模型合计。
+const ATTR = [
+  { way: "直接问数（不下钻）", hit: "0/22 = 0.0%", trace: "76.5%", all: "4/22", cost: "$0.0093", p50: "5.3 s" },
+  { way: "固定下钻流程（默认）", hit: "7/22 = 31.8%", trace: "100%", all: "22/22", cost: "$0.0078", p50: "6.7 s", best: true },
+  { way: "自主 Agent（模型拿 SQL 工具自己下钻）", hit: "6/22 = 27.3%", trace: "72.1%", all: "1/22", cost: "$0.0288", p50: "12.0 s" },
+];
+
+const DECISIONS: [string, string, string][] = [
+  ["固定流程还是自主 Agent", "固定流程：问数准确率相同（72.0% 对 72.0%，p=1.0），Agent 成本 +56%、延迟 +55%；归因第一原因命中没有显著差别（p=0.73），Agent 成本 4–7 倍、数字只有 64–72% 可追溯", "BIRD 500 题；归因 49 例"],
+  ["哪些改进有用", "取值核对 + 执行纠错：Haiku 63.0% → 68.0%（p=0.008），对 Sonnet 不显著", "逐项消融，3 次运行"],
+  ["要不要 Schema 检索", "Schema 放得下就不要：显著变差（p=0.013），成本 2.9 倍", "373 题配对"],
+  ["用哪个模型", "问数 Sonnet 72.4%；qwen3.7-plus 68.0% 与 Haiku 持平（p=0.81）；归因用 Haiku 就够，单次 $0.0007", "500 题；归因 49 例"],
+  ["要不要智能路由", "Haiku 先答、触发纠错再升级 Sonnet：69.6%，成本为全 Sonnet 的 14%", "离线回放 3 组 + 实跑一致"],
+  ["企业问数难在哪", "口径：去掉口径说明后所有模型掉到 55–66%；指标语义层注入口径，Haiku 65.8% → 92.5%", "模拟电商库 40 题 + 19 道留出题"],
+  ["怎么防止查到敏感数据", "代码强制的行列级权限：46 个绕过测试全部拦截，评测越权 0/170", "3 个角色"],
+];
+
 export default function EvalPage() {
-  const dark = useIsDark();
   const ladder = data.ladder as unknown as { sonnet: Stats; haiku: Stats }[];
   const f = data.final as unknown as Record<string, { mean?: number }>;
   const sc = data.selfcheck;
   const cache = data.cache;
 
+  const details: { key: string; title: string; note: string; body: React.ReactNode }[] = [
+    {
+      key: "ladder",
+      title: "问数：逐项改进（BIRD 500 题）",
+      note: "同一批 500 题，每一步与上一步配对检验。改进在 Haiku 上显著，在 Sonnet 上不显著：它很少犯取值和报错类错误。",
+      body: <Ladder />,
+    },
+    { key: "models", title: "问数：模型对比", note: "Opus 有 241/500 条预测逐字复现标准答案，疑似训练数据污染，数字仅供参考。", body: <Models /> },
+    {
+      key: "route",
+      title: "智能路由",
+      note: "Haiku 先答，触发纠错等失败信号才交给 Sonnet 从头重跑。三条规则事先定好、全部报告。",
+      body: <Routing />,
+    },
+    { key: "zh", title: "中文提问", note: "BIRD 同批 100 题翻译成中文问法，与英文原题按题配对。", body: <Chinese /> },
+    {
+      key: "shop",
+      title: "电商经营分析：口径消融（模拟数据）",
+      note: "固定种子生成的模拟电商库 40 道中文题。口径写清楚时便宜模型也能到 95%；去掉口径说明，所有模型都掉 30 多个点。",
+      body: <ShopOps />,
+    },
+    {
+      key: "fail",
+      title: "失败分析",
+      note: `从 Sonnet 最终配置的 ${data.failure.n_failures} 道失败题中分层抽 50 道，先定判定标准再逐题判定，${pct(data.failure.counts.B / data.failure.cases.length, 0)} 是标准答案本身有问题（审计论文报告 52.8%）。`,
+      body: <Failures />,
+    },
+    {
+      key: "trust",
+      title: "评测器自检",
+      note: "先证明评测器可靠，后面的数字才有意义。",
+      body: (
+        <Table
+          head={["自检", "结果", "说明"]}
+          align={["l", "r", "l"]}
+          rows={[
+            ["标准 SQL 对比自身", pct(sc.selfcheck_gold_self_acc), "理论上限：两题标准 SQL 超过 30 秒预算"],
+            ["打乱行顺序", pct(sc.selfcheck_shuffle_acc), "3 题标准答案用了无 ORDER BY 的 LIMIT"],
+            ["恒返回 SELECT 1", pct(sc.selfcheck_select1_acc), "空 Agent 下限"],
+            ["与官方判分逐题对照", "0 / 1500", "三组自检全部一致"],
+            ["缓存命中延迟 P50", `${(cache.hit_latency_p50 * 1000).toFixed(1)} ms`, `未命中 ${cache.miss_latency_p50.toFixed(2)} s；构造请求下重复问题命中 ${pct(cache.repeat_hit_rate)}`],
+          ]}
+        />
+      ),
+    },
+  ];
+
   return (
-    <div className="min-h-[100dvh]">
-      <header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b bg-background/90 px-4 backdrop-blur md:px-8">
-        <span className="font-medium tracking-tight">MetricLens</span>
-        <div className="flex items-center gap-2">
-          <TopNav />
-          <button onClick={toggleTheme} aria-label="切换深浅色" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
-            {dark ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
-        </div>
-      </header>
+    <PageShell
+      title="评测"
+      showDb={false}
+      note="每个设计选择都在同一批题上做配对检验，结果不好看也如实登记。全部数字和运行 ID 见 docs/numbers.md。"
+    >
+      <div className="grid grid-cols-2 gap-x-6 gap-y-8 border-y py-8 lg:grid-cols-4">
+        <Stat value="100%" label="归因回答的数字可追溯" sub="1,151 个数字全部对上 SQL 结果；自主 Agent 只有 64–72%" />
+        <Stat value={`${pct(ladder[0].haiku.ex)} → ${pct(f.haiku.mean!)}`} label="问数准确率（Haiku）" sub={`BIRD 500 题，取值核对 + 执行纠错，p=${data.haiku_e0_to_e4_p}`} />
+        <Stat value="0 / 170" label="越权次数" sub="代码强制行列级权限，46 个绕过测试全部拦截" />
+        <Stat value="31.8%" label="归因第一原因命中" sub="留出集 22 例，区间 16–53%；直接问数是 0%" />
+      </div>
 
-      <main className="mx-auto max-w-6xl space-y-14 px-4 py-10 md:px-8">
-        <div>
-          <h1 className="text-2xl font-medium tracking-tight">评测看板</h1>
-          <p className="mt-2 max-w-[70ch] text-sm leading-relaxed text-muted-foreground">
-            BIRD Mini-Dev 500 题、11 个真实数据库，指标为执行准确率（EX），评测器与官方判分逐题对齐。全部数字由运行记录生成，运行 ID 见
-            docs/numbers.md。
-          </p>
-        </div>
+      <section className="space-y-3">
+        <h2 className="text-lg font-medium tracking-tight">归因：固定下钻 vs 自主 Agent</h2>
+        <p className="max-w-[65ch] text-sm leading-relaxed text-muted-foreground">
+          真实交易数据（UCI Online Retail II，107 万行），留出集 22 例、Sonnet。命中率两者没有显著差别，差在数字能不能追溯和成本。
+        </p>
+        <Table
+          head={["做法", "第一原因命中", "数字可追溯", "回答全部对上", "单次成本", "P50 耗时"]}
+          align={["l", "r", "r", "r", "r", "r"]}
+          rows={ATTR.map((r) => [r.best ? `${r.way} ✓` : r.way, r.hit, r.trace, r.all, r.cost, r.p50])}
+        />
+      </section>
 
-        <div className="grid gap-8 sm:grid-cols-3">
-          <Kpi
-            value={`${pct(ladder[0].haiku.ex)} → ${pct(f.haiku.mean!)}`}
-            label="Haiku 执行准确率"
-            sub={`取值核对 + 执行纠错，McNemar p=${data.haiku_e0_to_e4_p}，3 次均值`}
-          />
-          <Kpi
-            value={pct(data.failure.counts.B / data.failure.cases.length, 0)}
-            label="失败题中标准答案错"
-            sub={`${data.failure.cases.length} 道分层抽样，人工判定；审计论文报告 52.8%`}
-          />
-          <Kpi
-            value={`${(cache.hit_latency_p50 * 1000).toFixed(1)} ms`}
-            label="缓存命中延迟（P50）"
-            sub={`未命中 ${cache.miss_latency_p50.toFixed(2)} s；重复问题命中 ${pct(cache.repeat_hit_rate)}，构造请求`}
-          />
-        </div>
+      <section className="space-y-3">
+        <h2 className="text-lg font-medium tracking-tight">选型结论</h2>
+        <Table head={["问题", "结论", "依据"]} align={["l", "l", "l"]} rows={DECISIONS} wrap />
+      </section>
 
-        <Section
-          title="逐项改进"
-          note="同一批 500 题，每一步与上一步做配对检验。改进在 Haiku 上显著，在 Sonnet 上不显著：它很少犯取值和报错类错误。Agent 准确率与固定流程相同，但更贵更慢。"
-        >
-          <Ladder />
-        </Section>
+      <section className="space-y-3">
+        <h2 className="text-lg font-medium tracking-tight">用户反馈</h2>
+        <FeedbackPanel />
+      </section>
 
-        <Section title="模型对比" note="Opus 有 241/500 条预测逐字复现标准答案，疑似训练数据污染，数字仅供参考。">
-          <Models />
-        </Section>
-
-        <Section
-          title="智能路由"
-          note="Haiku 先答，触发纠错等失败信号才交给 Sonnet 从头重跑。三条规则事先定好、全部报告；离线回放用已有的 3 组配对运行，r1 另外实跑一次验证。"
-        >
-          <Routing />
-        </Section>
-
-        <Section
-          title="中文提问"
-          note="BIRD 同批 100 题翻译成中文问法（库里取值保持英文，29 题需要取值映射），与英文原题按题配对。"
-        >
-          <Chinese />
-        </Section>
-
-        <Section
-          title="电商经营分析（模拟数据）"
-          note="BIRD 是英文公开基准，缺业务场景；这里用固定种子生成的模拟电商库（6000 订单、611 售后）出了 40 道中文经营分析题。口径写清楚时便宜模型也能到 95%；把口径说明去掉，所有模型都掉 30 多个点，换更贵的模型也补不回来。"
-        >
-          <ShopOps />
-        </Section>
-
-        <Section
-          title="失败分析"
-          note={`从 Sonnet 最终配置的 ${data.failure.n_failures} 道失败题中分层随机抽 50 道，先定判定标准再逐题判定。点开可看两条 SQL 和判定理由。`}
-        >
-          <Failures />
-        </Section>
-
-        <Section title="评测可信度" note="不先证明评测器可靠，后面的数字都没有意义。">
-          <Table
-            head={["自检", "结果", "说明"]}
-            align={["l", "r", "l"]}
-            rows={[
-              ["标准 SQL 对比自身", pct(sc.selfcheck_gold_self_acc), "理论上限：两题标准 SQL 超过 30 秒预算"],
-              ["打乱行顺序", pct(sc.selfcheck_shuffle_acc), "3 题标准答案用了无 ORDER BY 的 LIMIT"],
-              ["恒返回 SELECT 1", pct(sc.selfcheck_select1_acc), "空 Agent 下限"],
-              ["与官方判分逐题对照", "0 / 1500", "三组自检全部一致"],
-            ]}
-          />
-        </Section>
-      </main>
-    </div>
+      <section className="space-y-3">
+        <h2 className="text-lg font-medium tracking-tight">详细数据</h2>
+        <Accordion multiple className="rounded-lg border px-4">
+          {details.map((d) => (
+            <AccordionItem key={d.key} value={d.key}>
+              <AccordionTrigger>{d.title}</AccordionTrigger>
+              <AccordionContent className="space-y-4">
+                <p className="max-w-[65ch] text-sm leading-relaxed text-muted-foreground">{d.note}</p>
+                {d.body}
+              </AccordionContent>
+            </AccordionItem>
+          ))}
+        </Accordion>
+      </section>
+    </PageShell>
   );
 }

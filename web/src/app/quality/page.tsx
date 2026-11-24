@@ -1,23 +1,24 @@
 "use client";
 
-import { CheckCircle, WarningCircle, XCircle } from "@phosphor-icons/react";
+import { CircleAlert, CircleCheck, CircleX } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { PageShell } from "@/components/page-shell";
 import { api, type QualityCheck, type QualityReport } from "@/lib/api";
+import { useWorkspace } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
 
 const ICON = {
-  pass: <CheckCircle size={15} weight="fill" className="text-primary" />,
-  warn: <WarningCircle size={15} weight="fill" className="text-amber-500" />,
-  fail: <XCircle size={15} weight="fill" className="text-destructive" />,
+  pass: <CircleCheck className="size-4 text-primary" />,
+  warn: <CircleAlert className="size-4 text-amber-500" />,
+  fail: <CircleX className="size-4 text-destructive" />,
 };
 const STATUS_LABEL = { pass: "通过", warn: "警告", fail: "失败" };
 const CATEGORIES = ["空值", "重复", "取值范围", "外键一致性", "业务规则", "新鲜度"];
 
 function Stat({ value, label, tone }: { value: number; label: string; tone?: string }) {
   return (
-    <div className="border-l-2 border-primary/60 pl-4">
+    <div>
       <div className={cn("font-mono text-3xl font-medium tabular-nums tracking-tight", tone)}>{value}</div>
       <div className="mt-1 text-sm">{label}</div>
     </div>
@@ -25,17 +26,14 @@ function Stat({ value, label, tone }: { value: number; label: string; tone?: str
 }
 
 export default function QualityPage() {
-  const [dbs, setDbs] = useState<string[]>([]);
-  const [db, setDb] = useState("shop_ops");
+  const { db } = useWorkspace();
   const [asOf, setAsOf] = useState("");
   const [rep, setRep] = useState<QualityReport | null>(null);
   const [error, setError] = useState("");
-  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [onlyIssues, setOnlyIssues] = useState(true);
 
   useEffect(() => {
-    api.databases().then((d) => setDbs(d.map((x) => x.db_id))).catch(() => setDbs([]));
-  }, []);
-  useEffect(() => {
+    if (!db) return;
     // 切换库或日期时旧请求可能晚到：只采用最后一次请求的结果
     let stale = false;
     setError("");
@@ -59,14 +57,9 @@ export default function QualityPage() {
   return (
     <PageShell
       title="数据质量"
-      note="指标算得对的前提是数据本身没问题。主键、外键按库里声明的约束自动检查；空值、取值范围、业务规则、新鲜度按规则文件检查。问题行只给主键，不带其他列的取值。命令行：uv run python -m metriclens.quality <库名>。"
+      note="指标算得对的前提是数据本身没问题：主键、外键、空值、取值范围、业务规则、新鲜度逐项检查，问题行只给主键。默认只列出有问题的项。"
     >
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <select value={db} onChange={(e) => setDb(e.target.value)} className="rounded-md border bg-background px-2 py-1.5" aria-label="数据库">
-          {(dbs.length ? dbs : [db]).map((d) => (
-            <option key={d}>{d}</option>
-          ))}
-        </select>
         <label className="flex items-center gap-2 text-muted-foreground">
           检查日期
           <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="rounded-md border bg-background px-2 py-1 text-foreground" />
@@ -87,6 +80,12 @@ export default function QualityPage() {
             <Stat value={rep.summary.warn} label="警告" tone={rep.summary.warn ? "text-amber-500" : undefined} />
             <Stat value={rep.summary.fail} label="失败" tone={rep.summary.fail ? "text-destructive" : undefined} />
           </div>
+          {groups.length === 0 && (
+            <p className="flex items-center gap-2 rounded-lg border px-4 py-6 text-sm text-muted-foreground">
+              <CircleCheck className="size-4 text-primary" />
+              {rep.summary.total} 项检查全部通过。取消勾选“只看有问题的”可以看到每一项检查了什么。
+            </p>
+          )}
           {groups.map(([cat, checks]) => (
             <section key={cat} className="space-y-3">
               <h2 className="text-lg font-medium tracking-tight">{cat}</h2>

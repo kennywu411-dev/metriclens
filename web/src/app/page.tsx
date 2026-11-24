@@ -1,71 +1,88 @@
 "use client";
 
-import { ArrowUp, NotePencil } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUp, SquarePen } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
-import { Sidebar } from "@/components/sidebar";
-import { TopNav } from "@/components/top-nav";
+import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
+import { AppShell } from "@/components/app-shell";
 import { type Turn, TurnView } from "@/components/turn-view";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { api, ask } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { api, ask, type AttributionPlan } from "@/lib/api";
+import { useWorkspace } from "@/lib/workspace";
 
 const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Date.now()));
+const WHY = /为什么|为啥|原因|导致|怎么回事/;
+
+function Examples({ examples, tags, onAsk }: { examples: string[]; tags: Record<string, string>; onAsk: (q: string) => void }) {
+  const groups = [
+    { title: "为什么变了", items: examples.filter((q) => WHY.test(q)) },
+    { title: "是多少", items: examples.filter((q) => !WHY.test(q)) },
+  ].filter((g) => g.items.length > 0);
+  return (
+    <div className="space-y-6">
+      {groups.map((g) => (
+        <div key={g.title} className="space-y-2">
+          <h2 className="text-xs text-muted-foreground">{g.title}</h2>
+          <ul className="grid gap-1.5 sm:grid-cols-2">
+            {g.items.map((q) => (
+              <li key={q}>
+                <button
+                  onClick={() => onAsk(q)}
+                  className="flex h-full w-full flex-col gap-1 rounded-lg border px-3.5 py-2.5 text-left transition-colors hover:border-primary/40 hover:bg-accent/50 active:scale-[0.99]"
+                >
+                  <span className="text-sm leading-snug text-foreground/90">{q}</span>
+                  {tags[q] && <span className="text-xs text-primary/90">{tags[q]}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export default function Home() {
-  const [dbs, setDbs] = useState<{ db_id: string; tables: number }[]>([]);
-  const [db, setDb] = useState("");
-  const [roles, setRoles] = useState<{ role: string; label: string }[]>([]);
-  const [role, setRole] = useState("");
-  const [health, setHealth] = useState<{ store: string; model: string } | null>(null);
-  const [backendDown, setBackendDown] = useState(false);
+  const { db, role, health, backendDown, epoch } = useWorkspace();
   const [examples, setExamples] = useState<string[]>([]);
+  const [tags, setTags] = useState<Record<string, string>>({});
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [session, setSession] = useState(newId);
-  const bottom = useRef<HTMLDivElement>(null);
   const running = turns.some((t) => t.status === "running");
+  const replay = !!health?.replay;
 
   useEffect(() => {
-    Promise.all([api.databases(), api.health()])
-      .then(([d, h]) => {
-        setDbs(d);
-        setHealth(h);
-        // 有真实交易库就默认用它（能问"为什么"），否则退回原来的默认库
-        const first = d.find((x) => x.db_id === "retail_ops") ?? d.find((x) => x.db_id === "superhero") ?? d[0];
-        setDb((cur) => cur || first?.db_id || "");
-      })
-      .catch(() => setBackendDown(true));
-  }, []);
-
-  useEffect(() => {
-    if (db) api.examples(db).then(setExamples).catch(() => setExamples([]));
     if (!db) return;
+    let stale = false;
     api
-      .roles(db)
-      .then((r) => {
-        setRoles(r);
-        setRole(r[0]?.role ?? "");
-      })
-      .catch(() => {
-        setRoles([]);
-        setRole("");
-      });
-  }, [db]);
+      .examples(db, role || undefined)
+      .then((e) => !stale && setExamples(e))
+      .catch(() => !stale && setExamples([]));
+    api
+      .exampleTags(db, role || undefined)
+      .then((t) => !stale && setTags(t))
+      .catch(() => !stale && setTags({}));
+    return () => {
+      stale = true;
+    };
+  }, [db, role]);
 
+  // 换库或换角色：开新会话（追问上下文不跨库、不跨角色）
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [turns]);
+    setTurns([]);
+    setSession(newId());
+  }, [epoch]);
 
   const patch = (id: string, f: (t: Turn) => Turn) => setTurns((ts) => ts.map((t) => (t.id === id ? f(t) : t)));
 
   const run = useCallback(
-    async (question: string, existingId?: string) => {
+    async (question: string, existingId?: string, plan?: AttributionPlan) => {
       const id = existingId ?? newId();
-      const fresh: Turn = { id, question, status: "running", steps: [] };
-      setTurns((ts) => (existingId ? ts.map((t) => (t.id === id ? fresh : t)) : [...ts, fresh]));
+      const fresh: Turn = { id, question, status: "running", steps: [], planned: !!plan };
+      setTurns((ts) => (existingId ? ts.map((t) => (t.id === id ? fresh : t)) : [...ts.map((t) => ({ ...t, suggestions: undefined })), fresh]));
       try {
-        const complete = await ask({ session_id: session, db_id: db, question, role: role || undefined }, (e) => {
+        const complete = await ask({ session_id: session, db_id: db, question, role: role || undefined, plan }, (e) => {
           patch(id, (t) => {
             switch (e.event) {
               case "step":
@@ -82,6 +99,8 @@ export default function Home() {
                 return { ...t, attribution: e.data };
               case "answer":
                 return { ...t, answer: e.data.text, numberCheck: e.data.number_check, answerSource: e.data.source };
+              case "suggestions":
+                return { ...t, suggestions: e.data.questions };
               case "error":
                 return { ...t, status: "error", error: e.data.message, sql: e.data.sql ?? t.sql };
               case "done":
@@ -107,149 +126,110 @@ export default function Home() {
     run(q);
   };
 
-  const resetConversation = () => {
+  const reset = () => {
     setTurns([]);
     setSession(newId());
   };
 
   return (
-    <TooltipProvider delay={200}>
-      <div className="flex h-[100dvh] overflow-hidden">
-        <div className="hidden md:block">
-          <Sidebar
-            dbs={dbs}
-            db={db}
-            health={health}
-            onDbChange={(d) => {
-              setDb(d);
-              resetConversation();
-            }}
-            roles={roles}
-            role={role}
-            onRoleChange={(r) => {
-              setRole(r);
-              resetConversation();
-            }}
-          />
-        </div>
+    <AppShell
+      scroll={false}
+      title={
+        <span className="text-muted-foreground">
+          <span className="text-foreground">问数</span>
+          {db && <span className="ml-2 font-mono text-xs">{db}</span>}
+        </span>
+      }
+      actions={
+        <Button variant="ghost" size="sm" onClick={reset} disabled={running || turns.length === 0}>
+          <SquarePen />
+          新对话
+        </Button>
+      }
+    >
+      {turns.length === 0 ? (
+        // 空状态不放进 Conversation：它会自动滚到底，手机上标题会被滚出视野
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-8 md:px-8">
+            {backendDown && (
+              <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm">
+                连不上后端。运行 <code className="font-mono">make demo</code>（回放模式，不需要 API key），或{" "}
+                <code className="font-mono">uv run uvicorn metriclens.api:app --port 8000</code>，再刷新页面。
+              </p>
+            )}
 
-        <main className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-14 shrink-0 items-center justify-between border-b px-4 md:px-8">
-            <select
-              aria-label="数据库"
-              value={db}
-              onChange={(e) => {
-                setDb(e.target.value);
-                resetConversation();
-              }}
-              className="h-8 rounded-md border bg-background px-2 font-mono text-sm md:hidden"
-            >
-              {dbs.map((d) => (
-                <option key={d.db_id} value={d.db_id}>
-                  {d.db_id}
-                </option>
-              ))}
-            </select>
-            <span className="hidden text-sm text-muted-foreground md:inline">
-              {db ? (
-                <>
-                  正在查询 <span className="font-mono text-foreground">{db}</span>
-                </>
-              ) : (
-                "选择一个数据库开始"
-              )}
-            </span>
-            <div className="flex items-center gap-2">
-            <TopNav />
-            <button
-              onClick={resetConversation}
-              disabled={running || turns.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-            >
-              <NotePencil size={15} />
-              新对话
-            </button>
-            </div>
-          </header>
-
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-3xl space-y-10 px-4 py-8 md:px-8">
-              {backendDown && (
-                <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm">
-                  连不上后端。请先运行 <code className="font-mono">uv run uvicorn metriclens.api:app --port 8000</code>，再刷新页面。
-                </p>
-              )}
-
-              {turns.length === 0 && !backendDown && (
-                <section className="pt-[12vh]">
-                  <h1 className="text-2xl font-medium tracking-tight">问“是多少”，也问“为什么”</h1>
-                  <p className="mt-2 max-w-[56ch] text-sm leading-relaxed text-muted-foreground">
-                    问一个数：系统读表结构、写 SQL、在只读库上执行，给出答案、表格和图表，可以接着追问。
-                    问一个指标为什么变了：系统按国家、品类、客户、单据逐层拆开，找出原因，每个数字都能点开对应的 SQL。
+            {turns.length === 0 && !backendDown && (
+              <section className="space-y-8 md:pt-[8vh]">
+                <div className="space-y-2">
+                  <h1 className="text-2xl font-medium tracking-tight text-balance">问“是多少”，也问“为什么变了”</h1>
+                  <p className="max-w-[60ch] text-sm leading-relaxed text-muted-foreground">
+                    归因的分解、排序、下钻全部由 SQL 和代码完成，回答里的每个数字都和 SQL 结果逐个核对。
                   </p>
-                  {examples.length > 0 && (
-                    <div className="mt-8 grid gap-2 sm:grid-cols-2">
-                      {examples.map((q) => (
-                        <button
-                          key={q}
-                          onClick={() => run(q)}
-                          className="rounded-lg border px-3.5 py-3 text-left text-sm leading-snug text-foreground/85 transition-colors hover:border-primary/40 hover:bg-accent/50 active:scale-[0.99]"
-                        >
-                          {q}
-                        </button>
-                      ))}
-                    </div>
+                  {replay && (
+                    <p className="text-xs text-muted-foreground">
+                      回放模式：播放录制的真实运行（含当时的耗时和花费），不调用模型，只能问下面这些问题。
+                    </p>
                   )}
-                </section>
-              )}
+                  {health && !replay && health.api_key === false && (
+                    <p className="text-xs text-destructive">
+                      没有配置 API key，提问会失败。可以用 <code className="font-mono">make demo</code> 启动回放模式体验。
+                    </p>
+                  )}
+                </div>
+                {examples.length > 0 && <Examples examples={examples} tags={tags} onAsk={run} />}
+              </section>
+            )}
 
-              {turns.map((t) => (
-                <TurnView key={t.id} turn={t} onRetry={() => run(t.question, t.id)} />
-              ))}
-              <div ref={bottom} />
-            </div>
           </div>
+        </div>
+      ) : (
+        <Conversation className="min-h-0 flex-1">
+          <ConversationContent className="mx-auto w-full max-w-3xl gap-10 px-4 py-8 md:px-8">
+            {turns.map((t) => (
+              <TurnView
+                key={t.id}
+                turn={t}
+                onRetry={() => run(t.question, t.id)}
+                onAsk={(q) => !running && run(q)}
+                planEdit={replay ? null : { db, onRun: (q, p) => !running && run(q, undefined, p) }}
+                ctx={{ db, role }}
+              />
+            ))}
+          </ConversationContent>
+          <ConversationScrollButton />
+        </Conversation>
+      )}
 
-          <div className="shrink-0 px-4 pb-5 md:px-8">
-            <form
-              onSubmit={(e) => {
+      <div className="shrink-0 px-4 pb-5 md:px-8">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+          className="mx-auto flex max-w-3xl items-end gap-2 rounded-xl border bg-surface px-3 py-2 shadow-[0_1px_2px_oklch(0_0_0/0.06),0_8px_24px_-12px_oklch(0_0_0/0.25)] focus-within:border-primary/40"
+        >
+          <label htmlFor="q" className="sr-only">
+            问题
+          </label>
+          <textarea
+            id="q"
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 submit();
-              }}
-              className="mx-auto flex max-w-3xl items-end gap-2 rounded-xl border bg-surface px-3 py-2 focus-within:border-primary/40"
-            >
-              <label htmlFor="q" className="sr-only">
-                问题
-              </label>
-              <textarea
-                id="q"
-                rows={1}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    submit();
-                  }
-                }}
-                placeholder={turns.length ? "接着追问，比如：那按年份分开呢？" : "问一个数，或者问某个指标为什么变了"}
-                className="max-h-40 min-h-[2.25rem] flex-1 resize-none bg-transparent py-1.5 text-sm outline-none placeholder:text-muted-foreground/80"
-              />
-              <button
-                type="submit"
-                disabled={!input.trim() || running || !db}
-                aria-label="发送"
-                className={cn(
-                  "mb-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground transition-transform active:scale-95",
-                  "disabled:bg-muted disabled:text-muted-foreground",
-                )}
-              >
-                <ArrowUp size={16} weight="bold" />
-              </button>
-            </form>
-          </div>
-        </main>
+              }
+            }}
+            placeholder={turns.length ? "接着追问" : "问一个数，或者问某个指标为什么变了"}
+            className="max-h-40 min-h-[2.25rem] flex-1 resize-none bg-transparent py-1.5 text-sm outline-none placeholder:text-muted-foreground/80"
+          />
+          <Button type="submit" size="icon" disabled={!input.trim() || running || !db} aria-label="发送" className="mb-0.5 size-8">
+            <ArrowUp />
+          </Button>
+        </form>
       </div>
-    </TooltipProvider>
+    </AppShell>
   );
 }

@@ -1,23 +1,22 @@
 "use client";
 
-import { CaretRight, LockSimple, MagnifyingGlass } from "@phosphor-icons/react";
+import { ChevronRight, Lock, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { MetricDetail, MetricTypeBadge } from "@/components/metric-card";
 import { PageShell } from "@/components/page-shell";
 import { api, type Catalog, type MetricDef } from "@/lib/api";
-
-const DEFAULT_DB = "shop_ops";
+import { useWorkspace } from "@/lib/workspace";
 
 function MetricRow({ m, dims }: { m: MetricDef; dims: Record<string, string> }) {
   return (
     <details className="group rounded-lg border">
       <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-        <CaretRight size={12} className="shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+        <ChevronRight className="size-3 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
         <span className="font-medium">{m.name}</span>
         <code className="font-mono text-xs text-muted-foreground">{m.id}</code>
         <MetricTypeBadge m={m} />
-        {m.restricted.length > 0 && <LockSimple size={13} className="text-destructive" aria-label="当前角色无权使用" />}
+        {m.restricted.length > 0 && <Lock className="size-3.5 text-destructive" aria-label="当前角色无权使用" />}
         <span className="ml-auto hidden max-w-[50%] truncate text-sm text-muted-foreground md:block">{m.description}</span>
       </summary>
       <div className="border-t px-4 py-4">
@@ -28,21 +27,13 @@ function MetricRow({ m, dims }: { m: MetricDef; dims: Record<string, string> }) 
 }
 
 export default function MetricsPage() {
-  const [dbs, setDbs] = useState<string[]>([]);
-  const [db, setDb] = useState(DEFAULT_DB);
-  const [roles, setRoles] = useState<{ role: string; label: string }[]>([]);
-  const [role, setRole] = useState("");
+  const { db, role } = useWorkspace();
   const [cat, setCat] = useState<Catalog | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    api.databases().then((d) => setDbs(d.map((x) => x.db_id))).catch(() => setDbs([]));
-  }, []);
-  useEffect(() => {
-    api.roles(db).then(setRoles).catch(() => setRoles([]));
-  }, [db]);
-  useEffect(() => {
+    if (!db) return;
     // 切换库或角色时旧请求可能晚到：只采用最后一次请求的结果
     let stale = false;
     setError("");
@@ -70,35 +61,12 @@ export default function MetricsPage() {
   return (
     <PageShell
       title="指标目录"
-      note="公司口径的唯一出处：问数时先按同义词匹配这里的指标和术语，把口径交给生成 SQL 的模型。每个指标列出计算方式、过滤条件、可分析维度，以及依赖的表和列（血缘）；切换角色可以看到哪些指标因列权限不能使用。"
+      note="口径的唯一出处：提问时按同义词匹配这里的指标，把口径交给生成 SQL 的模型。左侧切换角色，可以看到哪些指标因列权限不能用。"
     >
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <select
-          value={db}
-          onChange={(e) => {
-            setDb(e.target.value);
-            setRole(""); // 角色是按库定义的，换库时一并重置，避免带着旧角色多发一次请求
-          }}
-          className="rounded-md border bg-background px-2 py-1.5" aria-label="数据库">
-          {(dbs.length ? dbs : [DEFAULT_DB]).map((d) => (
-            <option key={d}>{d}</option>
-          ))}
-        </select>
-        {roles.length > 0 && (
-          <select value={role} onChange={(e) => setRole(e.target.value)} className="rounded-md border bg-background px-2 py-1.5" aria-label="角色">
-            <option value="">不限角色</option>
-            {roles.map((r) => (
-              <option key={r.role} value={r.role}>
-                {r.label}
-              </option>
-            ))}
-          </select>
-        )}
-        <label className="flex min-w-56 flex-1 items-center gap-2 rounded-md border px-2 py-1.5">
-          <MagnifyingGlass size={14} className="text-muted-foreground" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索指标名称、同义词，如 GMV、复购" className="w-full bg-transparent outline-none" />
-        </label>
-      </div>
+      <label className="flex max-w-md items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm focus-within:border-primary/40">
+        <Search className="size-3.5 text-muted-foreground" />
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索指标名称或同义词，如 GMV、退货率" className="w-full bg-transparent outline-none" />
+      </label>
 
       {error && <p className="text-sm text-muted-foreground">{error}</p>}
 
